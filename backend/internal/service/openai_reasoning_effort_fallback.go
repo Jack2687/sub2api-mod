@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -112,14 +113,18 @@ func (service *SettingService) getEffortFallbackSettings(ctx context.Context) ef
 	}
 	dbCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	values, err := service.settingRepo.GetMultiple(dbCtx, []string{SettingKeyReasoningEffortFallbackEnabled, SettingKeyReasoningEffortFallbackDefault})
-	if err != nil {
+	// Read via GetValue (the same pattern as the priority-scheduling runtime
+	// config): several SettingRepository implementations only provide
+	// GetValue, and a settings read on the gateway hot path must never panic.
+	enabled, enabledErr := service.settingRepo.GetValue(dbCtx, SettingKeyReasoningEffortFallbackEnabled)
+	def, defErr := service.settingRepo.GetValue(dbCtx, SettingKeyReasoningEffortFallbackDefault)
+	if (enabledErr != nil && !errors.Is(enabledErr, ErrSettingNotFound)) || (defErr != nil && !errors.Is(defErr, ErrSettingNotFound)) {
 		if previous != nil {
 			return *previous
 		}
 		return effortFallbackSettings{}
 	}
-	settings := parseEffortFallbackSettings(values)
+	settings := parseEffortFallbackSettings(map[string]string{SettingKeyReasoningEffortFallbackEnabled: enabled, SettingKeyReasoningEffortFallbackDefault: def})
 	settings.expires = time.Now().Add(5 * time.Second)
 	service.effortFallbackSettings.CompareAndSwap(previous, &settings)
 	return settings
